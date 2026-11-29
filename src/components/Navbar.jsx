@@ -1,4 +1,5 @@
 import { ArrowUpRight } from 'lucide-react';
+import { smoothScrollToTarget } from '../engine/gsapSetup';
 
 export function Navbar({ brand, isScrolled, isHidden, isLightMode, whatsappUrl }) {
   const headerClass = [
@@ -10,10 +11,20 @@ export function Navbar({ brand, isScrolled, isHidden, isLightMode, whatsappUrl }
     .filter(Boolean)
     .join(' ');
 
+  const handleNavClick = (e, target) => {
+    e.preventDefault();
+    smoothScrollToTarget(target, 0);
+  };
+
   return (
     <header className={headerClass}>
       <div className="header-inner">
-        <a href="#tour" className="brand" aria-label={`${brand.fullName} — Início`}>
+        <a
+          href="#tour"
+          className="brand"
+          aria-label={`${brand.fullName} — Início`}
+          onClick={(e) => handleNavClick(e, 0)}
+        >
           <span className="brand-mark" aria-hidden="true" />
           <span className="brand-text">
             <strong>{brand.name}</strong>
@@ -22,9 +33,15 @@ export function Navbar({ brand, isScrolled, isHidden, isLightMode, whatsappUrl }
         </a>
 
         <nav className="main-nav" aria-label="Navegação principal">
-          <a href="#conceito">O Projeto</a>
-          <a href="#ambientes">Ambientes</a>
-          <a href="#processo">Processo</a>
+          <a href="#conceito" onClick={(e) => handleNavClick(e, '#conceito')}>
+            O Projeto
+          </a>
+          <a href="#ambientes" onClick={(e) => handleNavClick(e, '#ambientes')}>
+            Ambientes
+          </a>
+          <a href="#processo" onClick={(e) => handleNavClick(e, '#processo')}>
+            Processo
+          </a>
         </nav>
 
         <a

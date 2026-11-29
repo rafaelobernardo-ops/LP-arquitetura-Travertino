@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BRAND_DATA,
   CONCEPT_DATA,
@@ -10,6 +10,7 @@ import {
   TOUR_CHAPTERS,
   buildWhatsAppUrl,
 } from './data/residenceData';
+import { useScrollChoreography } from './hooks/useScrollChoreography';
 import { Navbar } from './components/Navbar';
 import { CinematicTour } from './components/CinematicTour';
 import { ConceptSpecs } from './components/ConceptSpecs';
@@ -27,10 +28,13 @@ const MAIN_WHATSAPP_URL = buildWhatsAppUrl(
 );
 
 export default function App() {
+  const appRef = useRef(null);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isHeaderHidden, setIsHeaderHidden] = useState(false);
-  const [isPastTour, setIsPastTour] = useState(false);
   const [lightboxIdx, setLightboxIdx] = useState(null);
+
+  // GSAP ScrollTrigger + SplitText + matchMedia choreography across all portfolio sections
+  useScrollChoreography(appRef);
 
   useEffect(() => {
     let lastScrollY = window.scrollY;
@@ -55,16 +59,14 @@ export default function App() {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  const handlePastTourChange = useCallback((past) => {
-    setIsPastTour(past);
-  }, []);
+  const handlePastTourChange = useCallback(() => {}, []);
 
   const handleNavigateLightbox = useCallback((nextIndex) => {
     setLightboxIdx((nextIndex + GALLERY_PLATES.length) % GALLERY_PLATES.length);
   }, []);
 
   return (
-    <div className={isHeaderHidden ? 'header-is-hidden' : ''}>
+    <div ref={appRef} className={isHeaderHidden ? 'header-is-hidden' : ''}>
       <div className="film-grain" aria-hidden="true" />
 
       <Navbar

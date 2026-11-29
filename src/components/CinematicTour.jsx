@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Pause, Play } from 'lucide-react';
 import { TOTAL_FRAMES, TOUR_IMAGES } from '../data/residenceData';
 import { createCinemaRenderer } from '../engine/cinemaWebGL';
+import { gsap, ScrollTrigger, SplitText, scheduleScrollRefresh } from '../engine/gsapSetup';
 
 const clamp = (v, min = 0, max = 1) => Math.min(max, Math.max(min, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -13,27 +14,20 @@ const easeInOutSine = (t) => -(Math.cos(Math.PI * clamp(t)) - 1) / 2;
 const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
 
 // Exact filmmaker cues along the 240-frame timeline:
-// FR 001..010 (0.000 -> 0.039): Slow hypnotic gimbal dolly-in in dusk silence while Hero exits
-// FR 011 (0.0418): ONLY 3rd-floor front window snaps ON with warm Pro-Mist halation
-// FR 011..027 (0.0418 -> 0.1088): Slow deliberate filmmaker approach + subtle upward gaze
-// FR 027 (0.1088) -> FR 240 (1.000): Speed-ramped upward filmmaker crane/tilt transitions
-//   through Living -> Kitchen -> Spa Bathroom -> Master Suite!
 const HERO_EXIT_END = 0.039;
 const LIGHT_SNAP_START = 10 / (TOTAL_FRAMES - 1); // FR 011 (~0.0418)
 const LIGHT_SNAP_END = LIGHT_SNAP_START + 0.0055;
 const FRAME_27_PROGRESS = 26 / (TOTAL_FRAMES - 1); // FR 027 (~0.1088)
 
-// Ordered cinema reel beats & their upward crane transition windows
 const TRANSITIONS = [
-  { start: FRAME_27_PROGRESS, end: 0.195 }, // 0 -> 1: Facade cranes UP into Living Room
-  { start: 0.34, end: 0.425 },              // 1 -> 2: Living cranes UP into Kitchen
-  { start: 0.565, end: 0.65 },              // 2 -> 3: Kitchen cranes UP into Spa Bathroom
-  { start: 0.785, end: 0.87 },              // 3 -> 4: Spa Bathroom cranes UP into Master Suite
+  { start: FRAME_27_PROGRESS, end: 0.195 }, // Facade rises UP -> Living Room
+  { start: 0.34, end: 0.425 },              // Living rises UP -> Kitchen
+  { start: 0.565, end: 0.65 },              // Kitchen rises UP -> Spa Bathroom
+  { start: 0.785, end: 0.87 },              // Spa Bathroom rises UP -> Master Suite
 ];
 
 const REEL_SCENES = [
   {
-    // 1) Fachada (mantida conforme aprovado, zoom controlado para máxima nitidez)
     key: 'facadeOff',
     altKey: 'facadeMidLit',
     scaleStart: 1.03,
@@ -44,7 +38,6 @@ const REEL_SCENES = [
     panDriftEnd: 0.01,
   },
   {
-    // 2) Sala de Estar -> foco direto na mesa de centro
     key: 'living',
     scaleStart: 1.04,
     scaleEnd: 1.32,
@@ -54,7 +47,6 @@ const REEL_SCENES = [
     panDriftEnd: 0.0,
   },
   {
-    // 3) Cozinha -> foco direto na torneira da ilha
     key: 'kitchen',
     scaleStart: 1.04,
     scaleEnd: 1.32,
@@ -64,7 +56,6 @@ const REEL_SCENES = [
     panDriftEnd: 0.0,
   },
   {
-    // 4) Sala de Banho -> foco direto nas torneiras entre a pia e o espelho
     key: 'bathroom',
     scaleStart: 1.04,
     scaleEnd: 1.32,
@@ -74,7 +65,6 @@ const REEL_SCENES = [
     panDriftEnd: 0.0,
   },
   {
-    // 5) Suíte Master -> foco direto na cama
     key: 'bedroom',
     scaleStart: 1.04,
     scaleEnd: 1.28,
@@ -85,13 +75,12 @@ const REEL_SCENES = [
   },
 ];
 
-function computeFilmmakerState(p, pointerX, pointerY) {
+function computeFilmmakerState(p, pointerX, pointerY, reduceMotion) {
   const lightSnap = smoothstep(LIGHT_SNAP_START, LIGHT_SNAP_END, p);
   const halationBoost =
     smoothstep(LIGHT_SNAP_START, LIGHT_SNAP_END, p) *
     (1 - smoothstep(LIGHT_SNAP_END, LIGHT_SNAP_END + 0.032, p));
 
-  // Determine which scene or upward crane transition we are currently inside
   let activeTransIdx = -1;
   for (let i = 0; i < TRANSITIONS.length; i += 1) {
     if (p >= TRANSITIONS[i].start && p <= TRANSITIONS[i].end) {
@@ -100,11 +89,9 @@ function computeFilmmakerState(p, pointerX, pointerY) {
     }
   }
 
-  // Subtle interactive camera pan from pointer
-  const px = pointerX * 0.012;
-  const py = pointerY * 0.008;
+  const px = reduceMotion ? 0 : pointerX * 0.011;
+  const py = reduceMotion ? 0 : pointerY * 0.007;
 
-  // CASE 1: Inside a razor-sharp upward vertical rise transition (A glides UP, B rises from bottom)
   if (activeTransIdx !== -1) {
     const tr = TRANSITIONS[activeTransIdx];
     const rawT = clamp((p - tr.start) / (tr.end - tr.start));
@@ -113,18 +100,16 @@ function computeFilmmakerState(p, pointerX, pointerY) {
     const sceneA = REEL_SCENES[activeTransIdx];
     const sceneB = REEL_SCENES[activeTransIdx + 1];
 
-    // Outgoing shot holds its center-lower focus steadily while rising cleanly out the top
     const camA = {
-      scale: sceneA.scaleEnd + riseT * 0.03,
+      scale: reduceMotion ? 1.02 : sceneA.scaleEnd + riseT * 0.025,
       focusX: sceneA.focusEnd[0] + px * 0.4,
       focusY: sceneA.focusEnd[1] + py * 0.4,
       panY: sceneA.panDriftEnd,
     };
 
-    // Incoming shot rises cleanly from bottom edge anchored on center-lower framing
     const settleT = easeOutCubic(rawT);
     const camB = {
-      scale: sceneB.scaleStart + (1 - settleT) * 0.03,
+      scale: reduceMotion ? 1.02 : sceneB.scaleStart + (1 - settleT) * 0.025,
       focusX: sceneB.focusStart[0] + px * 0.4,
       focusY: sceneB.focusStart[1] + py * 0.4,
       panY: sceneB.panDriftStart,
@@ -142,7 +127,6 @@ function computeFilmmakerState(p, pointerX, pointerY) {
     };
   }
 
-  // CASE 2: Slow, weighty filmmaker gimbal hold / dolly inside a single architectural space
   let sceneIdx = 0;
   let segStart = 0;
   let segEnd = TRANSITIONS[0].start;
@@ -158,12 +142,11 @@ function computeFilmmakerState(p, pointerX, pointerY) {
   const scene = REEL_SCENES[sceneIdx];
   const localT = easeInOutSine(clamp((p - segStart) / Math.max(0.001, segEnd - segStart)));
 
-  // Gentle filmmaker dolly-in + slow continuous vertical rise drift inside every room
   const cam = {
-    scale: lerp(scene.scaleStart, scene.scaleEnd, localT),
+    scale: reduceMotion ? 1.02 : lerp(scene.scaleStart, scene.scaleEnd, localT),
     focusX: lerp(scene.focusStart[0], scene.focusEnd[0], localT) + px,
     focusY: lerp(scene.focusStart[1], scene.focusEnd[1], localT) + py,
-    panY: lerp(scene.panDriftStart, scene.panDriftEnd, localT),
+    panY: reduceMotion ? 0 : lerp(scene.panDriftStart, scene.panDriftEnd, localT),
   };
 
   return {
@@ -182,21 +165,93 @@ export function CinematicTour({ chapters, onPastTourChange }) {
   const trackRef = useRef(null);
   const canvasRef = useRef(null);
   const heroIntroRef = useRef(null);
+  const heroTitleRef = useRef(null);
   const lightFlashRef = useRef(null);
   const progressFillRef = useRef(null);
+  const subtitleRef = useRef(null);
 
   const [activeChapterIdx, setActiveChapterIdx] = useState(0);
   const [showChapterCard, setShowChapterCard] = useState(false);
   const [autoTourActive, setAutoTourActive] = useState(false);
+  const [isScrubbing, setIsScrubbing] = useState(false);
 
-  const autoTourRef = useRef(false);
-  const smoothProgressRef = useRef(0);
-  const targetProgressRef = useRef(0);
+  const autoTweenRef = useRef(null);
+  const scrubbingRef = useRef(false);
 
+  // Stop interruptible GSAP Auto-tour cleanly
+  const stopAutoTour = () => {
+    if (autoTweenRef.current) {
+      autoTweenRef.current.kill();
+      autoTweenRef.current = null;
+    }
+    setAutoTourActive(false);
+  };
+
+  // GSAP SplitText cinema title entrance (respects prefers-reduced-motion via gsap.matchMedia)
   useEffect(() => {
-    autoTourRef.current = autoTourActive;
-  }, [autoTourActive]);
+    const titleEl = heroTitleRef.current;
+    if (!titleEl) return undefined;
 
+    const mm = gsap.matchMedia();
+    mm.add(
+      {
+        normalMotion: '(prefers-reduced-motion: no-preference)',
+        reduceMotion: '(prefers-reduced-motion: reduce)',
+      },
+      (context) => {
+        if (context.conditions.reduceMotion) {
+          gsap.from(titleEl, { autoAlpha: 0, duration: 0.4 });
+          return;
+        }
+
+        SplitText.create(titleEl, {
+          type: 'lines, words',
+          mask: 'lines',
+          autoSplit: true,
+          aria: 'auto',
+          onSplit(self) {
+            return gsap.from(self.words, {
+              yPercent: 112,
+              autoAlpha: 0,
+              duration: 0.95,
+              stagger: 0.07,
+              ease: 'power3.out',
+              delay: 0.12,
+              clearProps: 'transform',
+            });
+          },
+        });
+      },
+    );
+
+    return () => mm.revert();
+  }, []);
+
+  // GSAP subtle critically damped subtitle entrance on chapter change (Apple damping 1.0 feel)
+  useEffect(() => {
+    const el = subtitleRef.current;
+    if (!showChapterCard || !el) return undefined;
+
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const tween = gsap.fromTo(
+      el,
+      {
+        autoAlpha: 0,
+        y: prefersReduced ? 0 : 18,
+      },
+      {
+        autoAlpha: 1,
+        y: 0,
+        duration: prefersReduced ? 0.25 : 0.56,
+        ease: 'power3.out',
+        clearProps: 'transform',
+      },
+    );
+
+    return () => tween.kill();
+  }, [activeChapterIdx, showChapterCard]);
+
+  // Main GSAP ScrollTrigger + quickTo + Off-Screen Pausing WebGL Cinema Loop
   useEffect(() => {
     const track = trackRef.current;
     const canvas = canvasRef.current;
@@ -208,22 +263,35 @@ export function CinematicTour({ chapters, onPastTourChange }) {
 
     let loadedCount = 0;
     let ready = false;
+    let isInView = true;
 
     let viewportW = window.innerWidth;
     let viewportH = window.innerHeight;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    let pointerX = 0;
-    let pointerY = 0;
-    let smoothPointerX = 0;
-    let smoothPointerY = 0;
-    let lastFrameTime = performance.now();
-    const startTime = lastFrameTime;
+    // Smooth GSAP-managed reactive proxies (per gsap-performance: quickTo avoids recreating tweens)
+    const scrubProxy = { progress: 0 };
+    const pointerProxy = { x: 0, y: 0 };
+    const pointerXTo = gsap.quickTo(pointerProxy, 'x', { duration: 0.65, ease: 'power3.out' });
+    const pointerYTo = gsap.quickTo(pointerProxy, 'y', { duration: 0.65, ease: 'power3.out' });
+    const progressTo = gsap.quickTo(scrubProxy, 'progress', { duration: 0.36, ease: 'power2.out' });
+
+    const heroYTo = heroIntroRef.current
+      ? gsap.quickSetter(heroIntroRef.current, 'y', 'px')
+      : null;
+
+    const startTime = performance.now();
     let rafId = 0;
 
     let lastChapterIdx = -1;
     let lastShowCard = false;
-    let lastPastTour = false;
+    let reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onMotionPrefChange = (e) => {
+      reduceMotion = e.matches;
+    };
+    motionQuery.addEventListener('change', onMotionPrefChange);
 
     const resizeCanvas = () => {
       viewportW = window.innerWidth;
@@ -236,6 +304,7 @@ export function CinematicTour({ chapters, onPastTourChange }) {
         canvas.height = Math.round(viewportH * dpr);
         fallbackCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
+      scheduleScrollRefresh(160);
     };
 
     resizeCanvas();
@@ -258,35 +327,35 @@ export function CinematicTour({ chapters, onPastTourChange }) {
     const renderFrame = (p, elapsedSec) => {
       if (!ready) return;
 
-      const state = computeFilmmakerState(p, smoothPointerX, smoothPointerY);
+      const state = computeFilmmakerState(p, pointerProxy.x, pointerProxy.y, reduceMotion);
 
       if (renderer) {
         renderer.draw({
           ...state,
-          time: elapsedSec,
+          // Freeze continuous Steadicam micro-sway if user prefers reduced motion (apple-design §14)
+          time: reduceMotion ? 0 : elapsedSec,
         });
       } else {
         drawFallback(state);
       }
 
-      // Localized warm 2700K glow surge right when 3rd-floor lights ignite at FR 011
       if (lightFlashRef.current) {
         lightFlashRef.current.style.opacity = (state.halationBoost * 0.42).toFixed(3);
       }
 
-      // Hero card exits cleanly right before FR 011
       if (heroIntroRef.current) {
         const introFade = 1 - smoothstep(0.006, HERO_EXIT_END, p);
         heroIntroRef.current.style.opacity = introFade.toFixed(3);
-        heroIntroRef.current.style.transform = `translateY(${((1 - introFade) * -36).toFixed(1)}px)`;
+        heroIntroRef.current.style.visibility = introFade <= 0.01 ? 'hidden' : 'visible';
+        if (heroYTo && !reduceMotion) heroYTo((1 - introFade) * -32);
         heroIntroRef.current.style.pointerEvents = introFade > 0.15 ? 'auto' : 'none';
       }
 
+      // GPU-composited scaleX progress bar (zero layout width thrashing — per gsap-performance!)
       if (progressFillRef.current) {
-        progressFillRef.current.style.width = `${(clamp(p) * 100).toFixed(2)}%`;
+        progressFillRef.current.style.transform = `scaleX(${clamp(p).toFixed(4)})`;
       }
 
-      // Show minimal subtitle ONLY after Residência Travertino title exits at FR 011
       const nextShowCard = p >= LIGHT_SNAP_START;
       if (nextShowCard !== lastShowCard) {
         lastShowCard = nextShowCard;
@@ -301,25 +370,44 @@ export function CinematicTour({ chapters, onPastTourChange }) {
       }
     };
 
-    const syncScroll = () => {
-      const rect = track.getBoundingClientRect();
-      const maxScroll = Math.max(1, track.offsetHeight - window.innerHeight);
-      targetProgressRef.current = clamp(-rect.top / maxScroll, 0, 1);
-
-      const pastTour = rect.bottom <= 84;
-      if (pastTour !== lastPastTour) {
-        lastPastTour = pastTour;
-        onPastTourChange(pastTour);
-      }
-    };
+    // GSAP ScrollTrigger drives scroll progress & pauses GPU loop when scrolled off-screen
+    const st = ScrollTrigger.create({
+      trigger: track,
+      start: 'top top',
+      end: 'bottom bottom',
+      onUpdate(self) {
+        // When user drags scrubber 1:1, respond with zero latency; otherwise silky inertia
+        if (scrubbingRef.current || reduceMotion) {
+          scrubProxy.progress = self.progress;
+        } else {
+          progressTo(self.progress);
+        }
+      },
+      onEnter() {
+        isInView = true;
+        onPastTourChange(false);
+      },
+      onEnterBack() {
+        isInView = true;
+        onPastTourChange(false);
+      },
+      onLeave() {
+        isInView = false;
+        onPastTourChange(true);
+      },
+    });
 
     const onPointerMove = (e) => {
-      pointerX = (e.clientX / viewportW - 0.5) * 2;
-      pointerY = (e.clientY / viewportH - 0.5) * 2;
+      if (!isInView || reduceMotion) return;
+      pointerXTo((e.clientX / viewportW - 0.5) * 2);
+      pointerYTo((e.clientY / viewportH - 0.5) * 2);
     };
 
-    const stopOnUserInput = () => {
-      if (autoTourRef.current) {
+    // Interruptible Auto-tour immediately yields to user wheel/touch (apple-design §3)
+    const onUserInterrupt = () => {
+      if (autoTweenRef.current) {
+        autoTweenRef.current.kill();
+        autoTweenRef.current = null;
         setAutoTourActive(false);
       }
     };
@@ -339,89 +427,108 @@ export function CinematicTour({ chapters, onPastTourChange }) {
         loadedCount += 1;
         if (loadedCount === entries.length) {
           ready = true;
-          renderFrame(smoothProgressRef.current, (performance.now() - startTime) / 1000);
+          renderFrame(scrubProxy.progress, (performance.now() - startTime) / 1000);
         }
       };
     });
 
-    const animate = (now) => {
-      const dt = Math.min((now - lastFrameTime) / 1000, 0.05);
-      lastFrameTime = now;
-
-      if (autoTourRef.current) {
-        const maxScroll = Math.max(1, track.offsetHeight - window.innerHeight);
-        // 4 seconds per photo across 5 architectural spaces (20 seconds total)
-        const nextY = window.scrollY + (maxScroll / 20) * dt;
-        if (nextY >= maxScroll) {
-          window.scrollTo(0, maxScroll);
-          setAutoTourActive(false);
-        } else {
-          window.scrollTo(0, nextY);
-        }
-        syncScroll();
+    const tick = (now) => {
+      if (isInView && ready) {
+        renderFrame(scrubProxy.progress, (now - startTime) / 1000);
       }
-
-      // Weighty Steadicam inertia so every mouse wheel scroll feels like a real cinema gimbal
-      const damping = 1 - Math.exp(-5.4 * dt);
-      smoothProgressRef.current = lerp(smoothProgressRef.current, targetProgressRef.current, damping);
-      smoothPointerX = lerp(smoothPointerX, pointerX, 1 - Math.exp(-3.2 * dt));
-      smoothPointerY = lerp(smoothPointerY, pointerY, 1 - Math.exp(-3.2 * dt));
-
-      renderFrame(smoothProgressRef.current, (now - startTime) / 1000);
-      rafId = requestAnimationFrame(animate);
+      rafId = requestAnimationFrame(tick);
     };
 
     window.addEventListener('resize', resizeCanvas);
-    window.addEventListener('scroll', syncScroll, { passive: true });
     window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('wheel', stopOnUserInput, { passive: true });
-    window.addEventListener('touchstart', stopOnUserInput, { passive: true });
+    window.addEventListener('wheel', onUserInterrupt, { passive: true });
+    window.addEventListener('touchstart', onUserInterrupt, { passive: true });
 
-    syncScroll();
-    rafId = requestAnimationFrame(animate);
+    rafId = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(rafId);
+      st.kill();
+      gsap.killTweensOf(scrubProxy);
+      gsap.killTweensOf(pointerProxy);
+      if (autoTweenRef.current) autoTweenRef.current.kill();
+      motionQuery.removeEventListener('change', onMotionPrefChange);
       window.removeEventListener('resize', resizeCanvas);
-      window.removeEventListener('scroll', syncScroll);
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('wheel', stopOnUserInput);
-      window.removeEventListener('touchstart', stopOnUserInput);
+      window.removeEventListener('wheel', onUserInterrupt);
+      window.removeEventListener('touchstart', onUserInterrupt);
       if (renderer) renderer.destroy();
     };
   }, [chapters, onPastTourChange]);
 
-  const jumpToProgress = (p) => {
-    const track = trackRef.current;
-    if (!track) return;
-    setAutoTourActive(false);
-    const maxScroll = Math.max(1, track.offsetHeight - window.innerHeight);
-    window.scrollTo({
-      top: Math.round(track.offsetTop + clamp(p, 0, 1) * maxScroll),
-      behavior: 'smooth',
-    });
-  };
-
+  // Interruptible GSAP ScrollToPlugin Auto-Tour: 4 seconds per photo (20s total)
   const toggleAutoTour = () => {
     const track = trackRef.current;
     if (!track) return;
+
     if (autoTourActive) {
-      setAutoTourActive(false);
+      stopAutoTour();
       return;
     }
+
     const maxScroll = Math.max(1, track.offsetHeight - window.innerHeight);
-    if (window.scrollY >= maxScroll - 24) {
-      window.scrollTo({ top: 0, behavior: 'instant' });
-      smoothProgressRef.current = 0;
-      targetProgressRef.current = 0;
+    let currentY = window.scrollY;
+
+    if (currentY >= maxScroll - 24) {
+      window.scrollTo(0, 0);
+      currentY = 0;
     }
+
+    const remainingRatio = clamp(1 - currentY / maxScroll, 0.05, 1);
+    const totalDuration = 20 * remainingRatio; // 4s x 5 photos = 20s full reel
+
     setAutoTourActive(true);
+    autoTweenRef.current = gsap.to(window, {
+      duration: totalDuration,
+      scrollTo: { y: maxScroll },
+      ease: 'none',
+      autoKill: true,
+      onComplete: () => {
+        autoTweenRef.current = null;
+        setAutoTourActive(false);
+      },
+      onInterrupt: () => {
+        autoTweenRef.current = null;
+        setAutoTourActive(false);
+      },
+    });
   };
 
-  const handleScrubBarClick = (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const p = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-    jumpToProgress(p);
+  // Apple Fluid Direct Manipulation: 1:1 Pointer Capture Scrubbing on bottom timeline bar
+  const seekFromClientX = (barEl, clientX) => {
+    const track = trackRef.current;
+    if (!track || !barEl) return;
+    const rect = barEl.getBoundingClientRect();
+    const p = clamp((clientX - rect.left) / rect.width, 0, 1);
+    const maxScroll = Math.max(1, track.offsetHeight - window.innerHeight);
+    window.scrollTo(0, Math.round(track.offsetTop + p * maxScroll));
+  };
+
+  const handleScrubPointerDown = (e) => {
+    stopAutoTour();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    scrubbingRef.current = true;
+    setIsScrubbing(true);
+    seekFromClientX(e.currentTarget, e.clientX);
+  };
+
+  const handleScrubPointerMove = (e) => {
+    if (!scrubbingRef.current) return;
+    seekFromClientX(e.currentTarget, e.clientX);
+  };
+
+  const handleScrubPointerUp = (e) => {
+    if (!scrubbingRef.current) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    scrubbingRef.current = false;
+    setIsScrubbing(false);
   };
 
   const currentChapter = chapters[activeChapterIdx] || chapters[0];
@@ -443,20 +550,21 @@ export function CinematicTour({ chapters, onPastTourChange }) {
         <div className="tour-vignette" aria-hidden="true" />
         <div ref={lightFlashRef} className="tour-light-flash" aria-hidden="true" />
 
-        {/* Minimal Opening Cinema Title (Pure architectural film framing — details live at the end) */}
+        {/* Minimal Opening Cinema Title (GSAP SplitText masked reveal) */}
         <div ref={heroIntroRef} className="hero-intro hero-intro-minimal">
           <span className="hero-kicker-minimal">ATELIER VÉRTICE · 680 M²</span>
-          <h1 className="hero-title hero-title-minimal">
+          <h1 ref={heroTitleRef} className="hero-title hero-title-minimal">
             Residência <em>Travertino</em>
           </h1>
           <span className="hero-scroll-hint">Role para iniciar</span>
         </div>
 
-        {/* Whisper-Quiet Editorial Subtitle (Appears ONLY from FR 011 onward, never clutters the architecture) */}
+        {/* Whisper-Quiet Editorial Subtitle (Appears ONLY from FR 011 onward) */}
         <div className="tour-hud-bottom">
           <div className="chapter-card-slot">
             {showChapterCard && (
               <div
+                ref={subtitleRef}
                 key={currentChapter.id}
                 className="cinema-subtitle"
                 aria-live="polite"
@@ -480,16 +588,19 @@ export function CinematicTour({ chapters, onPastTourChange }) {
           </div>
         </div>
 
-        {/* Clickable Bottom Hairline Progress */}
+        {/* Direct-Manipulation 1:1 Pointer-Capture Timeline Scrubber (scaleX GPU composited) */}
         <div
-          className="tour-progress-bar"
+          className={`tour-progress-bar ${isScrubbing ? 'is-scrubbing' : ''}`}
           role="slider"
-          aria-label="Linha do tempo do tour arquitetônico"
+          aria-label="Linha do tempo interativa do tour arquitetônico"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(((activeChapterIdx + 1) / chapters.length) * 100)}
           tabIndex={0}
-          onClick={handleScrubBarClick}
+          onPointerDown={handleScrubPointerDown}
+          onPointerMove={handleScrubPointerMove}
+          onPointerUp={handleScrubPointerUp}
+          onPointerCancel={handleScrubPointerUp}
         >
           <div ref={progressFillRef} className="tour-progress-fill" />
         </div>
