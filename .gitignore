@@ -1,0 +1,15 @@
+# Dependencies & build
+node_modules/
+dist/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Netlify local state (never commit)
+.netlify
+
+# Editor & OS
+.DS_Store
+*.log
